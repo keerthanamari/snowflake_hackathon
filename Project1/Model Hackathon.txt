@@ -1,0 +1,187 @@
+CREATE DATABASE AGRICULTURE_DB;
+
+USE DATABASE AGRICULTURE_DB;
+
+CREATE SCHEMA AGRI_SCHEMA;
+
+USE SCHEMA AGRI_SCHEMA;
+
+CREATE OR REPLACE TABLE FARMER (
+    farmerId STRING,
+    farmerName STRING,
+    village STRING,
+    district STRING,
+    contactNumber STRING
+);
+
+//crop
+CREATE OR REPLACE TABLE CROP (
+    cropId STRING,
+    cropName STRING,
+    cropCategory STRING,
+    season STRING
+);
+
+//FarmProduction
+CREATE OR REPLACE TABLE FARMPRODUCTION (
+    productionId STRING,
+    farmerId STRING,
+    cropId STRING,
+    productionQuantity NUMBER,
+    harvestDate DATE
+);
+
+//Fertilizerusage
+CREATE OR REPLACE TABLE FERTILIZERUSAGE (
+    usageId STRING,
+    cropId STRING,
+    fertilizerName STRING,
+    quantityUsed NUMBER,
+    usageDate DATE
+);
+
+//Yieldalert
+CREATE OR REPLACE TABLE YIELDALERT (
+    alertId STRING,
+    cropId STRING,
+    alertReason STRING,
+    yieldScore NUMBER,
+    alertStatus STRING
+);
+
+//Stages
+CREATE STAGE AGRI_STAGE;
+
+CREATE FILE FORMAT CSV_FORMAT
+TYPE = CSV
+SKIP_HEADER = 1;
+
+
+-- Load Farmer Data
+COPY INTO FARMER
+FROM @AGRI_STAGE/Farmer.csv
+FILE_FORMAT = CSV_FORMAT;
+
+-- Load Crop Data
+COPY INTO CROP
+FROM @AGRI_STAGE/Crop.csv
+FILE_FORMAT = CSV_FORMAT;
+
+-- Load Farm Production Data
+COPY INTO FARMPRODUCTION
+FROM @AGRI_STAGE/FarmProduction.csv
+FILE_FORMAT = CSV_FORMAT;
+
+-- Load Fertilizer Usage Data
+COPY INTO FERTILIZERUSAGE
+FROM @AGRI_STAGE/FertilizerUsage.csv
+FILE_FORMAT = CSV_FORMAT;
+
+-- Load Yield Alert Data
+COPY INTO YIELDALERT
+FROM @AGRI_STAGE/YieldAlert.csv
+FILE_FORMAT = CSV_FORMAT;
+
+
+SELECT * FROM FARMER;
+SELECT * FROM CROP;
+SELECT * FROM FARMPRODUCTION;
+SELECT * FROM FERTILIZERUSAGE;
+SELECT * FROM YIELDALERT;
+
+CREATE OR REPLACE TABLE FACT_PRODUCTION AS
+SELECT
+    productionId,
+    farmerId,
+    cropId,
+    productionQuantity,
+    harvestDate
+FROM FARMPRODUCTION;
+
+CREATE OR REPLACE TABLE DIM_FARMER AS
+SELECT
+    farmerId,
+    farmerName,
+    village,
+    district,
+    contactNumber
+FROM FARMER;
+
+CREATE OR REPLACE TABLE DIM_CROP AS
+SELECT
+    cropId,
+    cropName,
+    cropCategory,
+    season
+FROM CROP;
+
+CREATE OR REPLACE TABLE DIM_DATE AS
+SELECT DISTINCT
+    harvestDate,
+    YEAR(harvestDate) AS YEAR,
+    MONTH(harvestDate) AS MONTH,
+    DAY(harvestDate) AS DAY
+FROM FARMPRODUCTION;
+
+
+select * from FACT_PRODUCTION;
+
+SELECT
+    f.farmerName,
+    f.district,
+    c.cropName,
+    c.season,
+    p.productionQuantity,
+    p.harvestDate
+FROM FACT_PRODUCTION p
+JOIN DIM_FARMER f
+ON p.farmerId = f.farmerId
+JOIN DIM_CROP c
+ON p.cropId = c.cropId;
+
+SELECT
+    c.cropName,
+    SUM(p.productionQuantity) AS TOTAL_PRODUCTION
+FROM FACT_PRODUCTION p
+JOIN DIM_CROP c
+ON p.cropId = c.cropId
+GROUP BY c.cropName;
+
+CREATE OR REPLACE STREAM PRODUCTION_STREAM
+ON TABLE FACT_PRODUCTION;
+
+
+INSERT INTO FACT_PRODUCTION
+VALUES
+('P5001','F0001','C0001',500,'2025-05-15');
+
+SELECT * FROM PRODUCTION_STREAM;
+
+CREATE OR REPLACE TASK LOW_YIELD_TASK
+WAREHOUSE = AGRICULTURE
+SCHEDULE = '1 MINUTE'
+AS
+INSERT INTO YIELDALERT
+SELECT
+    'A' || productionId,
+    cropId,
+    'Low Yield',
+    productionQuantity,
+    'OPEN'
+FROM PRODUCTION_STREAM
+WHERE productionQuantity < 1000;
+
+ALTER TASK LOW_YIELD_TASK RESUME;
+
+CREATE OR REPLACE DYNAMIC TABLE DISTRICT_PRODUCTION
+TARGET_LAG = '1 minute'
+WAREHOUSE = AGRICULTURE
+AS
+SELECT
+    f.district,
+    SUM(p.productionQuantity) AS TOTAL_PRODUCTION
+FROM FACT_PRODUCTION p
+JOIN DIM_FARMER f
+ON p.farmerId = f.farmerId
+GROUP BY f.district;
+
